@@ -253,6 +253,8 @@ def migrate_schema(db):
         db.execute("ALTER TABLE tasks ADD COLUMN sales_enabled INTEGER NOT NULL DEFAULT 0")
     if "expected_revenue" not in task_cols:
         db.execute("ALTER TABLE tasks ADD COLUMN expected_revenue REAL NOT NULL DEFAULT 0")
+    if "completed" not in task_cols:
+        db.execute("ALTER TABLE tasks ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
     progress_cols = {row[1] for row in db.execute("PRAGMA table_info(progress)")}
     if "requirement" not in progress_cols:
         db.execute("ALTER TABLE progress ADD COLUMN requirement TEXT NOT NULL DEFAULT ''")
@@ -675,6 +677,7 @@ def serialize_task(row):
     task["month_goals"] = parse_month_goals(task.get("month_goals"), task.get("month_goal") or "")
     task["sales_enabled"] = bool(task.get("sales_enabled") or 0)
     task["expected_revenue"] = parse_money(task.get("expected_revenue"))
+    task["completed"] = bool(task.get("completed") or 0)
     return task
 
 
@@ -1469,7 +1472,7 @@ def api_board():
             SELECT t.* FROM tasks t
             JOIN categories c ON c.id = t.category_id
             WHERE c.organization_id = ?
-            ORDER BY t.sort_order, t.id
+            ORDER BY COALESCE(t.completed, 0), t.sort_order, t.id
             """,
             (org_id,),
         ).fetchall()
@@ -1666,9 +1669,12 @@ def api_update_task(task_id):
             sales_enabled = 1 if data.get("sales_enabled") else 0
         if "expected_revenue" in data:
             expected_revenue = parse_money(data.get("expected_revenue"))
+    completed = row["completed"] if "completed" in row.keys() else 0
+    if "completed" in data:
+        completed = 1 if data.get("completed") else 0
     db.execute(
         """
-        UPDATE tasks SET name = ?, description = ?, category_id = ?, assignees = ?, month_goal = ?, year_goal = ?, month_goals = ?, sales_enabled = ?, expected_revenue = ?
+        UPDATE tasks SET name = ?, description = ?, category_id = ?, assignees = ?, month_goal = ?, year_goal = ?, month_goals = ?, sales_enabled = ?, expected_revenue = ?, completed = ?
         WHERE id = ?
         """,
         (
@@ -1681,6 +1687,7 @@ def api_update_task(task_id):
             json.dumps(goals, ensure_ascii=False),
             sales_enabled,
             expected_revenue,
+            completed,
             task_id,
         ),
     )

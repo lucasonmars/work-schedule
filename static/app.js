@@ -601,6 +601,7 @@ function renderBoard() {
               ${task.description ? `<span class="desc">${escapeHtml(task.description)}</span>` : ""}
             </div>
             <span class="task-actions">
+              <button class="icon-btn" data-act="complete-task" data-id="${task.id}" data-completed="${task.completed ? "1" : "0"}">${task.completed ? "已完成" : "完成"}</button>
               <button class="icon-btn" data-act="edit-task" data-id="${task.id}">改</button>
               <button class="icon-btn" data-act="del-task" data-id="${task.id}">删</button>
             </span>
@@ -1200,6 +1201,12 @@ $("board-scroll").addEventListener("click", async (e) => {
       await api(`/api/categories/${id}`, { method: "DELETE" });
       await loadBoard();
     }
+  }
+  if (act === "complete-task") {
+    const done = actEl.dataset.completed === "1";
+    await api(`/api/tasks/${id}`, { method: "PUT", body: { completed: !done } });
+    await loadBoard();
+    return;
   }
   if (act === "edit-task") editTaskModal(state.board.tasks.find((t) => t.id === Number(id)));
   if (act === "del-task") {
