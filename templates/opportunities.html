@@ -1,0 +1,90 @@
+<!doctype html><meta charset=utf-8><title>国科数通 · 商机中心</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f9;color:#142e44;font:15px/1.65 system-ui}header{background:#102d42;color:white;padding:22px 5%}b{font-size:20px}main,nav{width:90%;margin:22px auto}button,input,select,textarea{font:inherit;border:1px solid #cad7de;border-radius:7px;padding:8px 12px;background:white;color:inherit;max-width:100%}button{cursor:pointer;margin:3px}button:hover,.on{background:#08766f;color:white;border-color:#08766f}section{background:white;padding:22px;border-radius:12px;margin:16px 0;overflow:auto}form,.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}label{display:grid;color:#52687a;font-size:14px;gap:4px}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:12px 9px;border-bottom:1px solid #edf1f4;white-space:pre-wrap;min-width:85px;overflow-wrap:anywhere}th{color:#527283;background:#eef5f7}h2{margin:0 0 14px}textarea{width:100%}small{color:#557286}strong{color:#08766f;font-size:24px}header span{float:right}
+</style>
+<header><span><a style="color:white" href="/">返回项目看板</a></span><b>国科数通</b>　 /　 商机工作台</header><nav id="nav"></nav><main id="main"></main>
+<script>
+let d,rev,page=0,edit='',filter='',friend='',group='',status=''
+const tabs=['今日跟进','目标客户','人脉渠道','商机记录','引荐名单','老客户','AI 中心']
+const now=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})
+const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const opt=a=>a.map(x=>'<option>'+esc(x)+'</option>').join('')
+const tbl=(a,keys,action='')=>'<table><tr>'+keys.map(k=>'<th>'+k+'</th>').join('')+(action?'<th>操作</th>':'')+'</tr>'+a.map(x=>'<tr>'+keys.map(k=>'<td>'+esc(x[k])+'</td>').join('')+(action?'<td><button onclick="edit=decodeURIComponent(this.dataset.id);render()" data-id="'+encodeURIComponent(x.id)+'">更新</button></td>':'')+'</tr>').join('')+'</table>'+(a.length?'':'<p>暂无记录</p>')
+async function sync(save=false){
+let r=await fetch('/api/opportunities',{method:save?'POST':'GET',headers:{'X-Workspace':'crm','Content-Type':'application/json'},body:save?JSON.stringify({rev,data:d}):undefined})
+if(!r.ok){alert('未保存，版本冲突或格式不符。请刷新后重试');return location.reload()}
+let x=await r.json();d=x.data;rev=x.rev;edit='';render()
+}
+const stages=['未找到路径','有候选人','已请求引荐','等待引荐','已联系','已对接业务部门','已合作','暂缓']
+const people=()=>d.people.map(x=>x.姓名)
+const targets=()=>d.targets.map(x=>x.机构)
+const roles=()=>Object.keys(d.roles)
+const schema=()=>({
+targets:{机构:1,分类:1,产品:0,对接:stages,负责人或部门:0,动态事实:0,来源链接:0,最近核查:'date',机会判断:0,复查日期:'date'},
+people:{姓名:1,关系:['核心朋友','老客户','渠道','社群','普通朋友','二次联系人'],所属机构:0,资源领域:0,介绍人:['',...people()],沟通:['未沟通','已介绍','有互动','已引荐','暂停联系'],下次联系:'date'},
+deals:{机构:['',...targets()],朋友或渠道:['',...people()],引荐:['未询问','已请求','已答应','成功','未成功','直接对接'],商机:['待验证','明确需求','方案','谈判','已立项','暂缓','关闭'],材料:['未发','一级介绍','二级案例','定制方案'],项目编号:0,沟通摘要:1,下步:0,跟进日期:'date'},
+work:{岗位:roles(),任务:1,状态:['待办','进行中','阻塞','完成','日结'],关联机构:['',...targets()],成果或进展:0,交接与下步:0,截止:'date',任务编号:1}
+})
+function form(k){
+let o=d[k].find(x=>x.id===edit)||{}
+return '<form onsubmit="submitRow(event,\''+k+'\')">'+Object.entries(schema()[k]).map(([n,v])=>'<label>'+n+(Array.isArray(v)?'<select name="'+n+'">'+v.map(z=>'<option '+(z===o[n]?'selected':'')+'>'+esc(z)+'</option>').join('')+'</select>':'<input name="'+n+'" '+(v===1?'required':'')+' '+(v==='date'?'type=date':'')+' value="'+esc(o[n])+'">')+'</label>').join('')+'<button class=on>'+(edit?'保存更改':'添加记录')+'</button></form>'
+}
+function submitRow(e,k){
+e.preventDefault();let x=Object.fromEntries(new FormData(e.target));for(let n in x)x[n]=x[n].trim()
+let a=d[k],old=a.find(i=>i.id===edit),key=k==='targets'?'机构':k==='people'?'姓名':''
+if(key&&(!x[key]||a.some(i=>i!==old&&i[key]===x[key])||old&&old[key]!==x[key]))return alert('名称为唯一标识，不可改名。同名请加机构后缀。')
+if(k==='deals'&&!x.机构&&!x.朋友或渠道)return alert('请先添加机构或朋友')
+x.id=edit||Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");x.日期=now()
+if(old)Object.assign(old,x);else a.push(x)
+if(k==='deals'){
+let p=d.people.find(i=>i.姓名===x.朋友或渠道),t=d.targets.find(i=>i.机构===x.机构)
+if(p&&p.沟通!=='暂停联系'&&x.引荐!=='未询问'&&p.沟通!=='已引荐')p.沟通=x.引荐==='成功'?'已引荐':'有互动'
+if(t&&stages.indexOf(t.对接)<4&&['已请求','已答应','成功'].includes(x.引荐))t.对接=stages[Math.max(stages.indexOf(t.对接),['已请求','已答应','成功'].indexOf(x.引荐)+2)]
+}
+d.logs.push({...x,类别:k,时间:new Date().toISOString()});sync(true)
+}
+function download(name,text){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)}
+function render(){
+nav.innerHTML=tabs.map((n,i)=>'<button class="'+(page===i?'on':'')+'" onclick="page='+i+';edit=filter=group=friend=status=\'\';render()">'+n+'</button>').join('')
+let t=d.targets,p=d.people,a=d.deals,w=d.work,open=t.filter(x=>stages.indexOf(x.对接)<4),due=x=>x&&x<=now(),active=a.filter(x=>!['关闭','已立项'].includes(x.商机)),last=[...new Map(w.map(x=>[x.岗位+'|'+x.任务编号,x])).values()]
+let h='<h2>'+tabs[page]+'</h2>'
+let k=['','targets','people','deals'][page]
+if(k){
+h+=form(k)+'</section><section><input placeholder="搜索当前列表" oninput="for(let r of document.querySelectorAll(\'tr:not(:first-child)\'))r.hidden=!r.textContent.includes(this.value)">'
+h+=tbl([...d[k]].reverse(),[...Object.keys(schema()[k]),'日期'],true)
+if(page===3)h+='<h3>历史沟通快照</h3>'+tbl(d.logs.filter(x=>x.类别==='deals').reverse(),['日期','机构','朋友或渠道','引荐','材料','沟通摘要','下步'])
+}
+if(page===0){
+let stale=t.filter(x=>!x.最近核查||Date.parse(now())-Date.parse(x.最近核查)>=604800000)
+h+='<strong>'+t.length+'</strong> 家机构　 <strong>'+open.length+'</strong> 家尚未接通　 <strong>'+p.length+'</strong> 条人脉　 <strong>'+stale.length+'</strong> 家待周查'
+h+='<h3>到期或尚未安排的商机</h3>'+tbl(active.filter(x=>!x.跟进日期||due(x.跟进日期)),['机构','朋友或渠道','商机','下步','跟进日期'])
+h+='<h3>到期人脉</h3>'+tbl(p.filter(x=>due(x.下次联系)&&x.沟通!=='暂停联系'),['姓名','关系','下次联系'])
+h+='<h3>每周待核查 · 尚未联网检索</h3>'+tbl(stale,['机构','产品','来源链接','最近核查'])+'<button onclick="weekly()">导出市场 Agent 周查任务</button>'
+}
+if(page===4){
+let candidates=p.filter(x=>x.沟通!=='暂停联系').sort((x,y)=>(y.关系==='核心朋友')-(x.关系==='核心朋友'))
+function select(title,items,v,prop){return '<label>'+title+'<select onchange="'+prop+'=this.value;render()">'+['',...items].map(z=>'<option '+(v===z?'selected':'')+'>'+esc(z)+'</option>').join('')+'</select></label>'}
+h+='<div class=row>'+select('朋友（核心优先）',candidates.map(x=>x.姓名),friend,'friend')+select('机构分类',[...new Set(t.map(x=>x.分类))],group,'group')+select('对接情况',stages.slice(0,2),status,'status')+'</div>'
+let f=candidates.find(x=>x.姓名===friend)
+let list=open.filter(x=>stages.indexOf(x.对接)<2&&(!group||x.分类===group)&&(!status||x.对接===status)&&!a.some(r=>r.机构===x.机构&&(['已请求','已答应','成功'].includes(r.引荐)||friend&&r.朋友或渠道===friend&&r.引荐==='未成功')))
+let terms=(f?.资源领域||'').split(/[，、,\s]+/).filter(Boolean)
+h+='<p>仅列未接通且无人正在引荐的机构。领域匹配仅作提示，请勾选要分享的机构。</p>'
+h+=list.map((x,i)=>'<label style="display:block"><input type=checkbox class=pick value='+i+'> '+esc(x.分类+' · '+x.机构)+(terms.some(z=>(x.分类+x.产品+x.机构).includes(z))?'　✓ 领域匹配':'')+'</label>').join('')
+window.build=()=>{let selected=[...document.querySelectorAll('.pick:checked')].map(el=>list[el.value]);preview.value=selected.length?'您好！想请您帮忙看看，下面这些机构里，您是否认识负责数据业务或合规的同事？方便的话烦请代为引荐，我可以先发一页业务介绍。谢谢！\n\n'+selected.map(x=>'【'+x.分类+'】'+x.机构).join('\n'):''}
+h+='<button onclick="build()">生成转发稿</button><textarea id=preview rows=7></textarea><button onclick="if(preview.value)download(\'引荐名单.txt\',preview.value)">导出预览文字</button><small>不会自动发送或标为已联系</small>'
+}
+if(page===5)h+='<p>在目标客户中将对接设为“已合作”，通过商机记录追加回访。</p>'+tbl(t.filter(x=>x.对接==='已合作').map(x=>({...x,提醒:!x.复查日期?'未安排':due(x.复查日期)?'到期':'已安排'})),['机构','产品','复查日期','提醒'])+tbl(p.filter(x=>x.关系==='老客户'),['姓名','所属机构','下次联系'])
+if(page===6){
+h+='<p>每次进展追加一条，同岗位同任务编号显示最新状态。支持 Agent API 追加日志，定时任务需配置外部执行器。</p>'+form('work')
+h+='<h3>今日尚无日结</h3>'+roles().filter(n=>!w.some(x=>x.岗位===n&&x.日期===now()&&x.状态==='日结')).join('、')
+h+='<h3>分工及可迁移记录</h3>'+roles().map((r,i)=>'<p><button onclick="pack('+i+')">导出 '+r+'</button> '+esc(d.roles[r])+'</p>').join('')
+h+='<h3>待推进</h3>'+tbl(last.filter(x=>!['完成','日结'].includes(x.状态)),['岗位','任务编号','任务','状态','交接与下步','截止'])+'<h3>工作日志</h3>'+tbl([...w].reverse(),['日期',...Object.keys(schema().work)])
+h+='<button onclick="download(\'国科内部备份.json\',JSON.stringify(d,null,2))">导出完整内部备份</button> 导入岗位包或空库备份 <input type=file accept=".json" onchange="restore(this.files[0])">'
+}
+main.innerHTML='<section>'+h+'</section>'
+}
+function pack(i){let r=roles()[i];download(r+'.json',JSON.stringify({version:1,role:r,duty:d.roles[r],work:d.work.filter(x=>x.岗位===r)},null,2))}
+function weekly(){download('市场周查.json',JSON.stringify({任务:'查验近7天采购、公告和企业动态，逐项列明来源链接和日期，区分事实与判断，给出推荐产品和商务下一步。',机构:d.targets.filter(x=>!x.最近核查||Date.parse(now())-Date.parse(x.最近核查)>=604800000).map(x=>x.机构)},null,2))}
+async function restore(f){if(!f)return;try{let b=JSON.parse(await f.text());if(b.version===1&&roles().includes(b.role)&&Array.isArray(b.work)&&b.work.every(x=>x.岗位===b.role&&x.id)){if(!confirm('合并此岗位记录并采用导入的岗位职责？'))return;d.roles[b.role]=b.duty;d.work.push(...b.work.filter(x=>!d.work.some(y=>y.id===x.id)))}else{if(['targets','people','deals','work','logs'].some(k=>d[k].length||!Array.isArray(b[k]))||!confirm('导入整库备份？仅限空库'))return;d=b}await sync(true)}catch{alert('导入失败，请检查文件');location.reload()}}
+sync()
+</script>
