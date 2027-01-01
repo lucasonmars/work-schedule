@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=20260904h" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=20261224t" />
 </head>
 <body>
   <div id="login-view" class="login-wrap hidden">
@@ -115,23 +115,27 @@
     </header>
 
     <section id="board-view" class="view board-layout">
+      <aside id="my-panel" class="my-panel">
+        <p class="panel-kicker">MY WEEK</p>
+        <h2>我的本周任务</h2>
+        <p class="muted">只显示工作任务里 @ 到你的那一句，看板格子里大家都能看到全部内容。</p>
+        <button type="button" id="inbox-expand-all" class="ghost inbox-expand-all">全部展开</button>
+        <div id="inbox-week"></div>
+        <h3>往期未完成 / 受阻</h3>
+        <div id="inbox-overdue"></div>
+      </aside>
       <div class="board-main">
         <div class="toolbar">
           <button type="button" id="add-category">＋ 新增分类</button>
-          <p class="toolbar-hint">一行一个任务 · 格子含工作任务 / 完成内容 / 状态 · <span class="legend doing">黄=进行中</span> <span class="legend done">绿=完成</span> <span class="legend blocked">红=受阻</span></p>
+          <p class="toolbar-hint">一行一个任务 · 格子含工作任务 / 完成内容 / 状态 · <span class="legend doing">黄=未安排</span> <span class="legend trail-doing">蓝=进行中</span> <span class="legend done">绿=完成</span> <span class="legend blocked">红=受阻</span></p>
+        </div>
+        <div id="board-xscroll" class="board-xscroll" role="scrollbar" aria-label="周滚动条" aria-orientation="horizontal" aria-valuemin="0">
+          <div id="board-xthumb" class="board-xthumb"></div>
         </div>
         <div id="board-scroll" class="board-scroll">
           <table id="board" class="board-table"></table>
         </div>
       </div>
-      <aside id="my-panel" class="my-panel">
-        <p class="panel-kicker">MY WEEK</p>
-        <h2>我的本周任务</h2>
-        <p class="muted">只显示工作任务里 @ 到你的那一句，看板格子里大家都能看到全部内容。</p>
-        <div id="inbox-week"></div>
-        <h3>往期未完成 / 受阻</h3>
-        <div id="inbox-overdue"></div>
-      </aside>
     </section>
 
     <section id="summary-view" class="view hidden">
@@ -162,7 +166,7 @@
       <div id="sales-stats" class="sales-stats"></div>
       <div class="sales-charts">
         <div class="sales-chart-pane">
-          <h3 class="chart-title">累计曲线</h3>
+          <h3 class="chart-title">收入面积</h3>
           <div id="sales-line" class="chart-box"></div>
         </div>
         <div class="sales-chart-pane">
@@ -171,6 +175,7 @@
         </div>
       </div>
       <div id="sales-projects"></div>
+      <div id="sales-cashflow"></div>
     </section>
 
     <section id="agent-view" class="view hidden">
@@ -224,6 +229,7 @@
         <input id="new-display-name" placeholder="显示名" />
         <input id="new-password" type="password" placeholder="密码" required />
         <label class="check-line"><input type="checkbox" id="new-is-admin" /> 管理员</label>
+        <label class="check-line" id="new-finance-wrap"><input type="checkbox" id="new-finance-permission" /> 财务权限</label>
         <button type="submit">开通帐号</button>
       </form>
       <p id="admin-msg" class="muted"></p>
@@ -272,6 +278,6 @@
     </div>
   </div>
 
-  <script src="{{ url_for('static', filename='app.js') }}?v=20261221a"></script>
+  <script src="{{ url_for('static', filename='app.js') }}?v=20261224t"></script>
 </body>
 </html>

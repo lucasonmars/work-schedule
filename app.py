@@ -177,7 +177,8 @@ def init_db():
             year_goal TEXT NOT NULL DEFAULT '',
             month_goals TEXT NOT NULL DEFAULT '{}',
             sales_enabled INTEGER NOT NULL DEFAULT 0,
-            expected_revenue REAL NOT NULL DEFAULT 0
+            expected_revenue REAL NOT NULL DEFAULT 0,
+            expected_outsource_cost REAL NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS progress (
@@ -253,6 +254,8 @@ def migrate_schema(db):
         db.execute("ALTER TABLE tasks ADD COLUMN sales_enabled INTEGER NOT NULL DEFAULT 0")
     if "expected_revenue" not in task_cols:
         db.execute("ALTER TABLE tasks ADD COLUMN expected_revenue REAL NOT NULL DEFAULT 0")
+    if "expected_outsource_cost" not in task_cols:
+        db.execute("ALTER TABLE tasks ADD COLUMN expected_outsource_cost REAL NOT NULL DEFAULT 0")
     if "completed" not in task_cols:
         db.execute("ALTER TABLE tasks ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
     progress_cols = {row[1] for row in db.execute("PRAGMA table_info(progress)")}
@@ -279,6 +282,28 @@ def migrate_schema(db):
         db.execute("ALTER TABLE users ADD COLUMN api_key_hash TEXT")
     if "api_key_prefix" not in user_cols:
         db.execute("ALTER TABLE users ADD COLUMN api_key_prefix TEXT")
+    if "finance_permission" not in user_cols:
+        db.execute("ALTER TABLE users ADD COLUMN finance_permission INTEGER NOT NULL DEFAULT 0")
+        db.execute("UPDATE users SET finance_permission = 1 WHERE username = 'zjh'")
+        db.execute(
+            """
+            UPDATE users SET finance_permission = 1
+            WHERE is_admin = 1
+              AND COALESCE(is_superadmin, 0) = 0
+              AND organization_id IN (SELECT id FROM organizations WHERE name != '国科数通')
+            """
+        )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS finance_settings (
+            organization_id INTEGER PRIMARY KEY,
+            account_balance REAL NOT NULL DEFAULT 0,
+            monthly_expense REAL NOT NULL DEFAULT 0,
+            payable REAL NOT NULL DEFAULT 0,
+            updated_at TEXT
+        )
+        """
+    )
     ensure_superadmin(db)
     cat_cols = {row[1] for row in db.execute("PRAGMA table_info(categories)")}
     if "organization_id" not in cat_cols:
@@ -387,6 +412,58 @@ def mention_sentence(text, user):
             if piece and piece not in snippets:
                 snippets.append(piece)
     return "\n".join(snippets)
+
+
+def strip_user_mentions(text, user):
+    """Remove the current user's assigned sentences, keep everyone else's text."""
+    aliases = user_aliases(user)
+    kept = []
+    for raw in (text or "").splitlines():
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        mentions = list(MENTION_RE.finditer(line))
+        if not mentions:
+            kept.append(line.strip())
+            continue
+        matched = [i for i, m in enumerate(mentions) if m.group(1).lower() in aliases]
+        if not matched:
+            kept.append(line.strip())
+            continue
+        if len(mentions) == 1:
+            continue
+        pieces = []
+        prefix = line[: mentions[0].start()].strip(" ，,;；")
+        if prefix:
+            pieces.append(prefix)
+        for i, mention in enumerate(mentions):
+            if i in matched:
+                continue
+            start = mention.start()
+            end = mentions[i + 1].start() if i + 1 < len(mentions) else len(line)
+            piece = line[start:end].strip(" ，,;；")
+            if piece:
+                pieces.append(piece)
+        if pieces:
+            kept.append(" ".join(pieces))
+    return "\n".join(kept).strip()
+
+
+def append_unique_line(text, line):
+    text = (text or "").strip()
+    line = (line or "").strip()
+    if not line:
+        return text
+    existing = [part.strip() for part in text.splitlines() if part.strip()]
+    if line in existing or line in text:
+        return text
+    return f"{text}\n{line}".strip() if text else line
+
+
+def shift_week_key(week_key, delta_weeks):
+    year_s, week_s = normalize_week_key(week_key).split("-W")
+    monday = datetime.fromisocalendar(int(year_s), int(week_s), 1)
+    return iso_week_key(monday + timedelta(weeks=delta_weeks))
 
 
 def mentions_user(user, assignees=None, *texts):
@@ -677,6 +754,7 @@ def serialize_task(row):
     task["month_goals"] = parse_month_goals(task.get("month_goals"), task.get("month_goal") or "")
     task["sales_enabled"] = bool(task.get("sales_enabled") or 0)
     task["expected_revenue"] = parse_money(task.get("expected_revenue"))
+    task["expected_outsource_cost"] = parse_money(task.get("expected_outsource_cost"))
     task["completed"] = bool(task.get("completed") or 0)
     return task
 
@@ -713,6 +791,12 @@ def serialize_user(row, with_admin=True):
         user["has_api_key"] = bool(row["api_key_hash"])
     if "api_key_prefix" in row.keys() and row["api_key_prefix"]:
         user["api_key_prefix"] = row["api_key_prefix"]
+    if "finance_permission" in row.keys():
+        user["finance_permission"] = bool(row["finance_permission"])
+    if with_admin:
+        user["can_manage_sales"] = can_manage_sales(user)
+        user["can_view_sales"] = can_view_finance(user)
+        user["can_view_finance"] = can_view_finance(user)
     return user
 
 
@@ -735,7 +819,7 @@ def load_user_auth_row(db, user_id):
     return db.execute(
         """
         SELECT u.id, u.username, u.display_name, u.is_admin, u.is_superadmin, u.status,
-               u.organization_id, u.api_key_hash, u.api_key_prefix, o.name AS organization_name,
+               u.organization_id, u.api_key_hash, u.api_key_prefix, u.finance_permission, o.name AS organization_name,
                o.status AS organization_status
         FROM users u
         LEFT JOIN organizations o ON o.id = u.organization_id
@@ -752,7 +836,7 @@ def find_user_by_api_key(db, raw_key):
     row = db.execute(
         """
         SELECT u.id, u.username, u.display_name, u.is_admin, u.is_superadmin, u.status,
-               u.organization_id, u.api_key_hash, u.api_key_prefix, o.name AS organization_name,
+               u.organization_id, u.api_key_hash, u.api_key_prefix, u.finance_permission, o.name AS organization_name,
                o.status AS organization_status
         FROM users u
         LEFT JOIN organizations o ON o.id = u.organization_id
@@ -791,6 +875,47 @@ def resolve_request_user(db):
     return None
 
 
+SALES_RESPONSE_FIELDS = {
+    "sales_enabled",
+    "expected_revenue",
+    "expected_outsource_cost",
+    "confirmed_revenue",
+    "collected_revenue",
+}
+
+
+def strip_sales_fields(value):
+    if isinstance(value, dict):
+        return {
+            key: strip_sales_fields(item)
+            for key, item in value.items()
+            if key not in SALES_RESPONSE_FIELDS
+        }
+    if isinstance(value, list):
+        return [strip_sales_fields(item) for item in value]
+    return value
+
+
+@app.after_request
+def hide_sales_fields_from_others(response):
+    if not response.is_json or not request.path.startswith("/api/"):
+        return response
+    if request.path == "/api/sales":
+        return response
+    try:
+        db = get_db()
+        row = resolve_request_user(db)
+        if not row or not sales_fields_hidden(serialize_user(row)):
+            return response
+        payload = response.get_json(silent=True)
+        if payload is None:
+            return response
+        response.set_data(json.dumps(strip_sales_fields(payload), ensure_ascii=False))
+    except Exception:
+        return response
+    return response
+
+
 def login_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
@@ -813,7 +938,7 @@ def current_user(db):
     row = db.execute(
         """
         SELECT u.id, u.username, u.display_name, u.is_admin, u.is_superadmin, u.status,
-               u.organization_id, u.api_key_hash, u.api_key_prefix, o.name AS organization_name
+               u.organization_id, u.api_key_hash, u.api_key_prefix, u.finance_permission, o.name AS organization_name
         FROM users u
         LEFT JOIN organizations o ON o.id = u.organization_id
         WHERE u.id = ?
@@ -845,6 +970,36 @@ def auth_user_id():
 
 def is_admin_user(user):
     return bool(user and user.get("is_admin"))
+
+
+SALES_OWNER_USERNAME = "zjh"
+SALES_OWNER_ORG_NAME = "国科数通"
+
+
+def can_manage_sales(user):
+    """项目上的金额管理：组织管理员可以填写。"""
+    return bool(user and is_admin_user(user) and not is_superadmin_user(user))
+
+
+def can_view_finance(user):
+    """统计页面：勾选了财务权限的用户可以查看。"""
+    if not user or is_superadmin_user(user):
+        return False
+    return bool(user.get("finance_permission"))
+
+
+def can_view_sales(user):
+    return can_view_finance(user)
+
+
+def sales_fields_hidden(user):
+    if not user:
+        return False
+    if can_manage_sales(user) or can_view_finance(user):
+        return False
+    if (user.get("organization_name") or "") != SALES_OWNER_ORG_NAME:
+        return False
+    return True
 
 
 def is_superadmin_user(user):
@@ -953,8 +1108,8 @@ def api_register():
         org_id = cur.lastrowid
         cur = db.execute(
             """
-            INSERT INTO users (username, password_hash, display_name, created_at, is_admin, organization_id, status)
-            VALUES (?, ?, ?, ?, 1, ?, 'active')
+            INSERT INTO users (username, password_hash, display_name, created_at, is_admin, organization_id, status, finance_permission)
+            VALUES (?, ?, ?, ?, 1, ?, 'active', 1)
             """,
             (username, hash_password(password), display_name, now, org_id),
         )
@@ -964,7 +1119,7 @@ def api_register():
         session["user_id"] = user_id
         row = db.execute(
             """
-            SELECT u.id, u.username, u.display_name, u.is_admin, u.is_superadmin, u.status, u.organization_id, o.name AS organization_name
+            SELECT u.id, u.username, u.display_name, u.is_admin, u.is_superadmin, u.status, u.organization_id, u.finance_permission, o.name AS organization_name
             FROM users u
             LEFT JOIN organizations o ON o.id = u.organization_id
             WHERE u.id = ?
@@ -1020,7 +1175,7 @@ def api_login():
     session["user_id"] = user["id"]
     row = db.execute(
         """
-        SELECT u.id, u.username, u.display_name, u.is_admin, u.is_superadmin, u.status, u.organization_id, o.name AS organization_name
+        SELECT u.id, u.username, u.display_name, u.is_admin, u.is_superadmin, u.status, u.organization_id, u.finance_permission, o.name AS organization_name
         FROM users u
         LEFT JOIN organizations o ON o.id = u.organization_id
         WHERE u.id = ?
@@ -1586,8 +1741,9 @@ def api_create_task():
     ).fetchone()[0]
     assignees = collect_assignees(data, description)
     me = current_user(db)
-    sales_enabled = 1 if is_admin_user(me) and data.get("sales_enabled") else 0
-    expected_revenue = parse_money(data.get("expected_revenue")) if is_admin_user(me) else 0
+    sales_enabled = 1 if can_manage_sales(me) and data.get("sales_enabled") else 0
+    expected_revenue = parse_money(data.get("expected_revenue")) if can_manage_sales(me) else 0
+    expected_outsource_cost = parse_money(data.get("expected_outsource_cost")) if can_manage_sales(me) else 0
     goals = parse_month_goals(data.get("month_goals"), (data.get("month_goal") or "").strip())
     if data.get("month_key") and "month_goal" in data:
         key = str(data.get("month_key"))
@@ -1599,8 +1755,8 @@ def api_create_task():
     month_goal = (data.get("month_goal") or "").strip()
     cur = db.execute(
         """
-        INSERT INTO tasks (category_id, name, description, sort_order, created_by, created_at, assignees, month_goal, year_goal, month_goals, sales_enabled, expected_revenue)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO tasks (category_id, name, description, sort_order, created_by, created_at, assignees, month_goal, year_goal, month_goals, sales_enabled, expected_revenue, expected_outsource_cost)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             category_id,
@@ -1615,6 +1771,7 @@ def api_create_task():
             json.dumps(goals, ensure_ascii=False),
             sales_enabled,
             expected_revenue,
+            expected_outsource_cost,
         ),
     )
     db.commit()
@@ -1664,17 +1821,20 @@ def api_update_task(task_id):
     month_goal = data.get("month_goal") if "month_goal" in data else (row["month_goal"] if "month_goal" in row.keys() else "")
     sales_enabled = row["sales_enabled"] if "sales_enabled" in row.keys() else 0
     expected_revenue = row["expected_revenue"] if "expected_revenue" in row.keys() else 0
-    if is_admin_user(current_user(db)):
+    expected_outsource_cost = row["expected_outsource_cost"] if "expected_outsource_cost" in row.keys() else 0
+    if can_manage_sales(current_user(db)):
         if "sales_enabled" in data:
             sales_enabled = 1 if data.get("sales_enabled") else 0
         if "expected_revenue" in data:
             expected_revenue = parse_money(data.get("expected_revenue"))
+        if "expected_outsource_cost" in data:
+            expected_outsource_cost = parse_money(data.get("expected_outsource_cost"))
     completed = row["completed"] if "completed" in row.keys() else 0
     if "completed" in data:
         completed = 1 if data.get("completed") else 0
     db.execute(
         """
-        UPDATE tasks SET name = ?, description = ?, category_id = ?, assignees = ?, month_goal = ?, year_goal = ?, month_goals = ?, sales_enabled = ?, expected_revenue = ?, completed = ?
+        UPDATE tasks SET name = ?, description = ?, category_id = ?, assignees = ?, month_goal = ?, year_goal = ?, month_goals = ?, sales_enabled = ?, expected_revenue = ?, expected_outsource_cost = ?, completed = ?
         WHERE id = ?
         """,
         (
@@ -1687,6 +1847,7 @@ def api_update_task(task_id):
             json.dumps(goals, ensure_ascii=False),
             sales_enabled,
             expected_revenue,
+            expected_outsource_cost,
             completed,
             task_id,
         ),
@@ -1753,7 +1914,7 @@ def api_upsert_progress():
     sales_enabled = existing["sales_enabled"] if existing and "sales_enabled" in existing.keys() else 0
     confirmed_revenue = existing["confirmed_revenue"] if existing and "confirmed_revenue" in existing.keys() else 0
     collected_revenue = existing["collected_revenue"] if existing and "collected_revenue" in existing.keys() else 0
-    if is_admin_user(me):
+    if can_manage_sales(me):
         if "sales_enabled" in data:
             sales_enabled = 1 if data.get("sales_enabled") else 0
         if "confirmed_revenue" in data:
@@ -1935,6 +2096,14 @@ def api_inbox():
     for item in progress_rows:
         progress_map.setdefault(item["task_id"], []).append(item)
 
+    def latest_work(cells):
+        latest = ""
+        for cell in cells:
+            requirement = (cell.get("requirement") or "").strip()
+            if requirement:
+                latest = requirement
+        return latest
+
     this_week = []
     overdue = []
     for task in tasks:
@@ -1954,6 +2123,7 @@ def api_inbox():
                         "category_color": cat.get("color", "#44403c"),
                         "week_key": current_week,
                         "snippet": snippet,
+                        "latest_work": latest_work(cells),
                         "status": current_cell.get("status") or "empty",
                     }
                 )
@@ -1974,10 +2144,148 @@ def api_inbox():
                 "category_color": cat.get("color", "#44403c"),
                 "week_key": latest["week_key"],
                 "snippet": snippet,
+                "latest_work": latest_work(cells),
                 "status": latest.get("status") or "empty",
             }
         )
     return jsonify({"current_week": current_week, "this_week": this_week, "overdue": overdue, "me": me})
+
+
+def progress_has_sales(row):
+    if not row:
+        return False
+    keys = row.keys()
+    return bool(
+        (row["sales_enabled"] if "sales_enabled" in keys else 0)
+        or parse_money(row["confirmed_revenue"] if "confirmed_revenue" in keys else 0)
+        or parse_money(row["collected_revenue"] if "collected_revenue" in keys else 0)
+    )
+
+
+def save_or_clear_progress(db, task_id, week_key, requirement, content, status, source_row):
+    requirement = (requirement or "").strip()
+    content = (content or "").strip()
+    sales_enabled = source_row["sales_enabled"] if source_row and "sales_enabled" in source_row.keys() else 0
+    confirmed = source_row["confirmed_revenue"] if source_row and "confirmed_revenue" in source_row.keys() else 0
+    collected = source_row["collected_revenue"] if source_row and "collected_revenue" in source_row.keys() else 0
+    if not requirement and not content and not progress_has_sales(source_row):
+        db.execute("DELETE FROM progress WHERE task_id = ? AND week_key = ?", (task_id, week_key))
+        return
+    if not requirement and not content:
+        status = "empty"
+    elif status not in {"doing", "done", "blocked"}:
+        status = "doing"
+    now = datetime.now().isoformat(timespec="seconds")
+    db.execute(
+        """
+        INSERT INTO progress (task_id, week_key, requirement, content, status, sales_enabled, confirmed_revenue, collected_revenue, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(task_id, week_key) DO UPDATE SET
+            requirement = excluded.requirement,
+            content = excluded.content,
+            status = excluded.status,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at
+        """,
+        (task_id, week_key, requirement, content, status, sales_enabled or 0, confirmed or 0, collected or 0, auth_user_id(), now),
+    )
+
+
+@app.post("/api/inbox/action")
+@login_required
+def api_inbox_action():
+    data = request.get_json(silent=True) or {}
+    action = (data.get("action") or "").strip()
+    week_key = normalize_week_key((data.get("week_key") or "").strip())
+    try:
+        task_id = int(data.get("task_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "缺少任务"}), 400
+    if action not in {"delete", "defer"}:
+        return jsonify({"error": "无效操作"}), 400
+    if not week_key:
+        return jsonify({"error": "缺少周次"}), 400
+
+    db = get_db()
+    me = current_user(db)
+    org_id = current_org_id(db)
+    task_row = db.execute(
+        """
+        SELECT t.* FROM tasks t
+        JOIN categories c ON c.id = t.category_id
+        WHERE t.id = ? AND c.organization_id = ?
+        """,
+        (task_id, org_id),
+    ).fetchone()
+    if not task_row:
+        return jsonify({"error": "任务不存在"}), 404
+    task = serialize_task(task_row)
+    source = db.execute(
+        "SELECT * FROM progress WHERE task_id = ? AND week_key = ?",
+        (task_id, week_key),
+    ).fetchone()
+    if not source:
+        return jsonify({"error": "该周没有这项任务"}), 404
+    if not user_can_write_task_progress(me, task, source["requirement"] or ""):
+        return jsonify({"error": "只能处理指派或 @ 给你的任务"}), 403
+
+    snippet = mention_sentence(source["requirement"], me) or mention_sentence(source["content"], me)
+    if not snippet:
+        return jsonify({"error": "这项任务里没有 @ 到你的内容"}), 400
+
+    current_week = iso_week_key()
+    if action == "defer":
+        target_week = current_week if week_key < current_week else shift_week_key(current_week, 1)
+    else:
+        target_week = None
+
+    next_requirement = strip_user_mentions(source["requirement"], me)
+    next_content = strip_user_mentions(source["content"], me)
+    source_status = source["status"] or "doing"
+    if not next_requirement and not next_content:
+        source_status = "empty"
+    save_or_clear_progress(db, task_id, week_key, next_requirement, next_content, source_status, source)
+
+    if week_key < current_week:
+        older_rows = db.execute(
+            """
+            SELECT * FROM progress
+            WHERE task_id = ? AND week_key < ? AND week_key != ? AND status IN ('doing', 'blocked')
+            """,
+            (task_id, current_week, week_key),
+        ).fetchall()
+        for row in older_rows:
+            if not (mention_sentence(row["requirement"], me) or mention_sentence(row["content"], me)):
+                continue
+            older_requirement = strip_user_mentions(row["requirement"], me)
+            older_content = strip_user_mentions(row["content"], me)
+            older_status = row["status"] or "doing"
+            if not older_requirement and not older_content:
+                older_status = "empty"
+            save_or_clear_progress(db, task_id, row["week_key"], older_requirement, older_content, older_status, row)
+
+    if action == "defer":
+        target = db.execute(
+            "SELECT * FROM progress WHERE task_id = ? AND week_key = ?",
+            (task_id, target_week),
+        ).fetchone()
+        target_requirement = append_unique_line(target["requirement"] if target else "", snippet)
+        target_content = target["content"] if target else ""
+        target_status = target["status"] if target and target["status"] in {"doing", "blocked", "done"} else (source["status"] if source["status"] in {"doing", "blocked"} else "doing")
+        if target_status == "done":
+            target_status = "doing"
+        save_or_clear_progress(
+            db,
+            task_id,
+            target_week,
+            target_requirement,
+            target_content,
+            target_status,
+            target,
+        )
+
+    db.commit()
+    return jsonify({"ok": True, "action": action, "week_key": week_key, "target_week": target_week})
 
 
 @app.get("/api/admin/users")
@@ -1987,7 +2295,7 @@ def api_admin_users():
     org_id = current_org_id(db)
     rows = db.execute(
         """
-        SELECT id, username, display_name, is_admin, created_at, status, api_key_hash, api_key_prefix
+        SELECT id, username, display_name, is_admin, created_at, status, api_key_hash, api_key_prefix, finance_permission
         FROM users
         WHERE organization_id = ?
         ORDER BY id
@@ -2103,11 +2411,16 @@ def api_admin_create_user():
     org_id = current_org_id(db)
     if db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone():
         return jsonify({"error": "该帐号已被使用"}), 409
+    finance_permission = 0
+    if data.get("finance_permission"):
+        if not can_view_finance(current_user(db)):
+            return jsonify({"error": "只有拥有财务权限的用户可以授予财务权限"}), 403
+        finance_permission = 1
     try:
         cur = db.execute(
             """
-            INSERT INTO users (username, password_hash, display_name, created_at, is_admin, organization_id, status)
-            VALUES (?, ?, ?, ?, ?, ?, 'active')
+            INSERT INTO users (username, password_hash, display_name, created_at, is_admin, organization_id, status, finance_permission)
+            VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
             """,
             (
                 username,
@@ -2116,6 +2429,7 @@ def api_admin_create_user():
                 datetime.now().isoformat(timespec="seconds"),
                 1 if data.get("is_admin") else 0,
                 org_id,
+                finance_permission,
             ),
         )
         db.commit()
@@ -2150,17 +2464,32 @@ def api_admin_update_user(user_id):
         ).fetchone()[0]
         if others == 0:
             return jsonify({"error": "至少保留一名管理员"}), 400
+    finance_permission = row["finance_permission"] if "finance_permission" in row.keys() else 0
+    if "finance_permission" in data:
+        if not can_view_finance(current_user(db)):
+            return jsonify({"error": "只有拥有财务权限的用户可以调整财务权限"}), 403
+        finance_permission = 1 if data.get("finance_permission") else 0
+        if not finance_permission and row["finance_permission"]:
+            others = db.execute(
+                "SELECT COUNT(*) FROM users WHERE finance_permission = 1 AND id != ? AND organization_id = ? AND status = 'active'",
+                (user_id, org_id),
+            ).fetchone()[0]
+            if others == 0:
+                return jsonify({"error": "至少保留一名拥有财务权限的用户"}), 400
     if data.get("password"):
         if len(data.get("password") or "") < 4:
             return jsonify({"error": "密码至少 4 位"}), 400
         db.execute(
-            "UPDATE users SET display_name = ?, is_admin = ?, password_hash = ? WHERE id = ?",
-            (display_name, is_admin, hash_password(data["password"]), user_id),
+            "UPDATE users SET display_name = ?, is_admin = ?, password_hash = ?, finance_permission = ? WHERE id = ?",
+            (display_name, is_admin, hash_password(data["password"]), finance_permission, user_id),
         )
     else:
-        db.execute("UPDATE users SET display_name = ?, is_admin = ? WHERE id = ?", (display_name, is_admin, user_id))
+        db.execute(
+            "UPDATE users SET display_name = ?, is_admin = ?, finance_permission = ? WHERE id = ?",
+            (display_name, is_admin, finance_permission, user_id),
+        )
     db.commit()
-    updated = db.execute("SELECT id, username, display_name, is_admin FROM users WHERE id = ?", (user_id,)).fetchone()
+    updated = db.execute("SELECT id, username, display_name, is_admin, finance_permission FROM users WHERE id = ?", (user_id,)).fetchone()
     return jsonify(serialize_user(updated))
 
 
@@ -2191,8 +2520,10 @@ def api_admin_delete_user(user_id):
 
 
 @app.get("/api/sales")
-@admin_required
+@login_required
 def api_sales():
+    if not can_view_finance(current_user(get_db())):
+        return jsonify({"error": "没有财务权限，无法查看统计"}), 403
     now = datetime.now()
     db = get_db()
     org_id = current_org_id(db)
@@ -2270,9 +2601,10 @@ def api_sales():
     for task in tasks:
         cells = by_task.get(task["id"], [])
         expected = parse_money(task.get("expected_revenue"))
+        outsource_cost = parse_money(task.get("expected_outsource_cost"))
         confirmed = sum(parse_money(p.get("confirmed_revenue")) for p in cells)
         collected = sum(parse_money(p.get("collected_revenue")) for p in cells)
-        if not task.get("sales_enabled") and expected <= 0 and confirmed <= 0 and collected <= 0:
+        if not task.get("sales_enabled") and expected <= 0 and outsource_cost <= 0 and confirmed <= 0 and collected <= 0:
             continue
         by_month = [
             {"key": item["key"], "month": item["month"], "label": item["label"], "confirmed": 0.0, "collected": 0.0}
@@ -2296,15 +2628,25 @@ def api_sales():
                 "task_id": task["id"],
                 "name": task["name"],
                 "expected": expected,
+                "outsource_cost": outsource_cost,
+                "expected_profit": expected - outsource_cost,
                 "confirmed": confirmed,
                 "collected": collected,
                 "uncollected": max(0.0, confirmed - collected),
                 "planning": confirmed <= 0,
+                "completed": bool(task.get("completed")),
                 "by_month": by_month,
             }
         )
 
-    projects.sort(key=lambda p: (p["planning"], -(p["expected"] or 0), p["name"]))
+    def sales_group(project):
+        if project["completed"]:
+            return 2
+        if project["planning"]:
+            return 1
+        return 0
+
+    projects.sort(key=lambda p: (sales_group(p), -(p["expected"] or 0), p["name"]))
     total_expected = sum(p["expected"] for p in projects)
 
     monthly_cumulative = []
@@ -2323,6 +2665,15 @@ def api_sales():
         )
 
     end_label = months_meta[-1]["label"] if months_meta else f"{now.year}年"
+    finance = db.execute(
+        "SELECT account_balance, monthly_expense, payable FROM finance_settings WHERE organization_id = ?",
+        (org_id,),
+    ).fetchone()
+    finance_settings = {
+        "account_balance": parse_money(finance["account_balance"]) if finance else 0.0,
+        "monthly_expense": parse_money(finance["monthly_expense"]) if finance else 0.0,
+        "payable": parse_money(finance["payable"]) if finance else 0.0,
+    }
     return jsonify(
         {
             "year": now.year,
@@ -2333,8 +2684,51 @@ def api_sales():
             "projects": projects,
             "monthly": monthly,
             "monthly_cumulative": monthly_cumulative,
+            "finance_settings": finance_settings,
+            "current_month": f"{now.year}-{now.month:02d}",
         }
     )
+
+
+@app.put("/api/finance-settings")
+@login_required
+def api_save_finance_settings():
+    db = get_db()
+    if not can_view_finance(current_user(db)):
+        return jsonify({"error": "没有财务权限，无法修改财务设置"}), 403
+    org_id = current_org_id(db)
+    data = request.get_json(silent=True) or {}
+    values = {}
+    for key in ("account_balance", "monthly_expense", "payable"):
+        try:
+            value = float(data.get(key) or 0)
+        except (TypeError, ValueError):
+            return jsonify({"error": "金额格式不正确"}), 400
+        if value != value or value in (float("inf"), float("-inf")):
+            return jsonify({"error": "金额格式不正确"}), 400
+        if key != "account_balance" and value < 0:
+            return jsonify({"error": "月平均支出和应付款不能为负数"}), 400
+        values[key] = value
+    db.execute(
+        """
+        INSERT INTO finance_settings (organization_id, account_balance, monthly_expense, payable, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(organization_id) DO UPDATE SET
+            account_balance = excluded.account_balance,
+            monthly_expense = excluded.monthly_expense,
+            payable = excluded.payable,
+            updated_at = excluded.updated_at
+        """,
+        (
+            org_id,
+            values["account_balance"],
+            values["monthly_expense"],
+            values["payable"],
+            datetime.now().isoformat(timespec="seconds"),
+        ),
+    )
+    db.commit()
+    return jsonify({"ok": True, "finance_settings": values})
 
 
 def delete_organization(db, org_id):
