@@ -2894,6 +2894,9 @@ def api_superadmin_delete_organization(org_id):
     return jsonify({"ok": True, "name": row["name"]})
 
 
+from opportunities import register as register_opportunities
+register_opportunities(app, login_required, get_db, current_user, current_org_id, can_manage_sales, extract_api_key_from_request)
+
 init_db()
 
 
