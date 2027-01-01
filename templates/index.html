@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=20261224t" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=20270102crm" />
 </head>
 <body>
   <div id="login-view" class="login-wrap hidden">
@@ -101,6 +101,7 @@
       </div>
       <div class="topbar-spacer" aria-hidden="true"></div>
       <nav class="tabs">
+        <a class="hidden" id="crm-link" href="/opportunities" style="color:inherit;white-space:nowrap">商机中心</a>
         <button type="button" class="tab active" data-view="board">进度看板</button>
         <button type="button" class="tab" data-view="summary">周工作汇总</button>
         <button type="button" class="tab hidden" id="sales-tab" data-view="sales">销售管理</button>
@@ -278,6 +279,6 @@
     </div>
   </div>
 
-  <script src="{{ url_for('static', filename='app.js') }}?v=20261224t"></script>
+  <script src="{{ url_for('static', filename='app.js') }}?v=20270102crm"></script>
 </body>
 </html>
