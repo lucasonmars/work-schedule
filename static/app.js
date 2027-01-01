@@ -349,6 +349,7 @@ function resetAppViews() {
 }
 
 function showApp() {
+  $("crm-link")?.classList.toggle("hidden", !isAdmin());
   $("login-view").classList.add("hidden");
   $("app-view").classList.remove("hidden");
   const org = state.user.organization_name ? ` · ${state.user.organization_name}` : "";
